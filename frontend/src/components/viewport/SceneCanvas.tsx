@@ -4,6 +4,7 @@ import { Grid, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { Bone, Box as BoxIcon, Camera, Check, RotateCcw, Spline, Upload } from 'lucide-react';
+import { rigRegistry } from '../../services/rigRegistry';
 import { useWorkspaceStore, type CameraPresetView } from '../../store/useWorkspaceStore';
 import { RigRenderer } from './RigRenderer';
 import { SceneObjects } from './SceneObjects';
@@ -26,6 +27,13 @@ function CameraController({
 }) {
   const { camera } = useThree();
   const cameraPreset = useWorkspaceStore((s) => s.cameraPreset);
+
+  useEffect(() => {
+    rigRegistry.orbitControls = controlsRef.current;
+    return () => {
+      rigRegistry.orbitControls = null;
+    };
+  });
 
   useEffect(() => {
     if (!cameraPreset) return;

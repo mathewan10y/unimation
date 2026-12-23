@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { TransformControls } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -7,7 +7,7 @@ import {
   sampleBoneWorldTransformAtFrame,
 } from '../../services/rigRegistry';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
-import type { SceneObject } from '../../types/unimation';
+import type { SceneObject, Vec3 } from '../../types/unimation';
 
 interface GrabOffsetCacheEntry {
   key: string;
@@ -18,12 +18,22 @@ interface GrabOffsetCacheEntry {
   releaseQuat?: THREE.Quaternion;
 }
 
+function safeVec3(v: Vec3 | undefined | null, fallback: Vec3, minVal?: number): Vec3 {
+  if (!Array.isArray(v) || v.length !== 3) return fallback;
+  const clamp = (n: number, fb: number) => {
+    if (!Number.isFinite(n)) return fb;
+    return minVal !== undefined ? Math.max(minVal, n) : n;
+  };
+  return [clamp(v[0], fallback[0]), clamp(v[1], fallback[1]), clamp(v[2], fallback[2])];
+}
+
 interface SceneObjectMeshProps {
   obj: SceneObject;
   isSelected: boolean;
   isBound: boolean;
   onSelect: (id: string) => void;
-  onRefMount: (id: string, group: THREE.Group | null) => void;
+  registerGroup: (id: string, group: THREE.Group | null) => void;
+  onSelectedMeshChange: (id: string, mesh: THREE.Group | null) => void;
 }
 
 function SceneObjectMesh({
@@ -31,17 +41,30 @@ function SceneObjectMesh({
   isSelected,
   isBound,
   onSelect,
-  onRefMount,
+  registerGroup,
+  onSelectedMeshChange,
 }: SceneObjectMeshProps) {
+  const attachRef = useCallback(
+    (node: THREE.Group | null) => {
+      registerGroup(obj.id, node);
+      if (isSelected) {
+        onSelectedMeshChange(obj.id, node);
+      }
+    },
+    [obj.id, isSelected, registerGroup, onSelectedMeshChange]
+  );
+
+  const safePos = safeVec3(obj.position, [0.5, 0.5, 0.5]);
+  const safeScale = safeVec3(obj.dimensions, [0.2, 0.2, 0.2], 0.03);
   const accentColor = isSelected ? '#00E5FF' : isBound ? '#F59E0B' : '#94A3B8';
   const baseColor =
     obj.type === 'cup' ? '#1E293B' : obj.type === 'box' ? '#243044' : '#1F2937';
 
   return (
     <group
-      ref={(node) => onRefMount(obj.id, node)}
-      position={obj.position}
-      scale={obj.dimensions}
+      ref={attachRef}
+      position={safePos}
+      scale={safeScale}
       onClick={(e) => {
         e.stopPropagation();
         onSelect(obj.id);
@@ -111,33 +134,49 @@ export function SceneObjects() {
   const updateObject = useWorkspaceStore((s) => s.updateObject);
   const setIsDraggingGizmo = useWorkspaceStore((s) => s.setIsDraggingGizmo);
 
-  const [meshMap, setMeshMap] = useState<Record<string, THREE.Group | null>>({});
+  const [selectedTarget, setSelectedTarget] = useState<{
+    id: string;
+    node: THREE.Group;
+  } | null>(null);
   const meshMapRef = useRef<Record<string, THREE.Group | null>>({});
   const grabOffsetCacheRef = useRef<Map<string, GrabOffsetCacheEntry>>(new Map());
   const scratchPos = useRef(new THREE.Vector3());
   const scratchQuat = useRef(new THREE.Quaternion());
   const scratchObjPos = useRef(new THREE.Vector3());
 
-  const handleRefMount = (id: string, group: THREE.Group | null) => {
-    meshMapRef.current[id] = group;
-    setMeshMap((prev) => {
-      if (prev[id] === group) return prev;
-      return { ...prev, [id]: group };
-    });
-  };
+  const handleSelectedMeshChange = useCallback(
+    (id: string, node: THREE.Group | null) => {
+      setSelectedTarget((prev) => {
+        if (node) return { id, node };
+        return prev?.id === id ? null : prev;
+      });
+    },
+    []
+  );
+
+  const registerGroup = useCallback((id: string, group: THREE.Group | null) => {
+    if (group) {
+      meshMapRef.current[id] = group;
+    } else {
+      delete meshMapRef.current[id];
+    }
+  }, []);
 
   // Safety reset if pointer is released outside canvas while dragging gizmo
   useEffect(() => {
     const handleGlobalUp = () => {
       if (useWorkspaceStore.getState().isDraggingGizmo) {
         useWorkspaceStore.getState().setIsDraggingGizmo(false);
+        if (rigRegistry.orbitControls) {
+          rigRegistry.orbitControls.enabled = true;
+        }
       }
     };
     window.addEventListener('pointerup', handleGlobalUp);
     return () => window.removeEventListener('pointerup', handleGlobalUp);
   }, []);
 
-  // Live Child-Of Constraint Preview in useFrame (runs after RigRenderer updates bones)
+  // Live Child-Of Constraint Preview in useFrame
   useFrame(() => {
     const state = useWorkspaceStore.getState();
     const activeMotion =
@@ -149,10 +188,11 @@ export function SceneObjects() {
       const group = meshMapRef.current[obj.id];
       if (!group) continue;
 
-      // Never fight active TransformControls dragging
       if (state.isDraggingGizmo && state.selectedObjectId === obj.id) {
         continue;
       }
+
+      const safePos = safeVec3(obj.position, [0.5, 0.5, 0.5]);
 
       const matchingBindings = state.childOfBindings.filter(
         (b) => b.object_id === obj.id && state.currentFrame >= b.start_frame
@@ -163,20 +203,20 @@ export function SceneObjects() {
           : null;
 
       if (!binding) {
-        group.position.set(obj.position[0], obj.position[1], obj.position[2]);
+        group.position.set(safePos[0], safePos[1], safePos[2]);
         group.quaternion.identity();
         continue;
       }
 
       const bone = rigRegistry.bones.get(binding.parent_joint);
       if (!bone) {
-        group.position.set(obj.position[0], obj.position[1], obj.position[2]);
+        group.position.set(safePos[0], safePos[1], safePos[2]);
         group.quaternion.identity();
         continue;
       }
 
       const cacheId = `${obj.id}:${binding.parent_joint}`;
-      const cacheKey = `${binding.start_frame}:${obj.position.join(',')}:${state.motionVersion}:${state.poseActive}`;
+      const cacheKey = `${binding.start_frame}:${safePos.join(',')}:${state.motionVersion}:${state.poseActive}`;
       let cached = grabOffsetCacheRef.current.get(cacheId);
 
       if (!cached || cached.key !== cacheKey) {
@@ -186,7 +226,7 @@ export function SceneObjects() {
           state.poseActive ? activeMotion : null
         );
         if (startTransform) {
-          scratchObjPos.current.set(obj.position[0], obj.position[1], obj.position[2]);
+          scratchObjPos.current.set(safePos[0], safePos[1], safePos[2]);
           const invBoneQuat = startTransform.quaternion.clone().invert();
           const localPos = scratchObjPos.current
             .clone()
@@ -211,7 +251,6 @@ export function SceneObjects() {
           .add(scratchPos.current);
         group.quaternion.copy(scratchQuat.current).multiply(cached.localQuat);
       } else {
-        // Hold release position & orientation at end_frame
         const releaseKey = `${cacheKey}:${binding.end_frame}`;
         if (cached.releaseKey !== releaseKey || !cached.releasePos || !cached.releaseQuat) {
           const endTransform = sampleBoneWorldTransformAtFrame(
@@ -238,25 +277,30 @@ export function SceneObjects() {
     }
   });
 
-  const selectedGroup = selectedObjectId ? meshMap[selectedObjectId] ?? null : null;
+  const selectedMesh =
+    selectedTarget && selectedTarget.id === selectedObjectId ? selectedTarget.node : null;
 
-  const syncSelectedTransform = () => {
-    if (!selectedObjectId || !selectedGroup) return;
-    const round = (n: number) => Math.round(n * 1000) / 1000;
-    const minDim = (n: number) => Math.max(0.03, round(n));
+  const syncSelectedTransform = useCallback(() => {
+    if (!selectedObjectId || !selectedMesh) return;
+    const round = (n: number) => (Number.isFinite(n) ? Math.round(n * 1000) / 1000 : 0);
+    const minDim = (n: number) =>
+      Number.isFinite(n) ? Math.max(0.03, round(n)) : 0.2;
     updateObject(selectedObjectId, {
       position: [
-        round(selectedGroup.position.x),
-        round(selectedGroup.position.y),
-        round(selectedGroup.position.z),
+        round(selectedMesh.position.x),
+        round(selectedMesh.position.y),
+        round(selectedMesh.position.z),
       ],
       dimensions: [
-        minDim(selectedGroup.scale.x),
-        minDim(selectedGroup.scale.y),
-        minDim(selectedGroup.scale.z),
+        minDim(selectedMesh.scale.x),
+        minDim(selectedMesh.scale.y),
+        minDim(selectedMesh.scale.z),
       ],
     });
-  };
+  }, [selectedObjectId, selectedMesh, updateObject]);
+
+  const gizmoTarget =
+    selectedMesh && !isDrawingTrajectory && !isPlaying ? selectedMesh : null;
 
   return (
     <group name="UniMationSceneObjects">
@@ -269,18 +313,27 @@ export function SceneObjects() {
           onSelect={(id) => {
             if (!isDrawingTrajectory) selectObject(id);
           }}
-          onRefMount={handleRefMount}
+          registerGroup={registerGroup}
+          onSelectedMeshChange={handleSelectedMeshChange}
         />
       ))}
 
-      {selectedGroup && !isDrawingTrajectory && !isPlaying && (
+      {gizmoTarget && (
         <TransformControls
-          object={selectedGroup}
+          object={gizmoTarget}
           mode={transformMode}
           size={0.75}
-          onMouseDown={() => setIsDraggingGizmo(true)}
+          onMouseDown={() => {
+            setIsDraggingGizmo(true);
+            if (rigRegistry.orbitControls) {
+              rigRegistry.orbitControls.enabled = false;
+            }
+          }}
           onMouseUp={() => {
             setIsDraggingGizmo(false);
+            if (rigRegistry.orbitControls) {
+              rigRegistry.orbitControls.enabled = true;
+            }
             syncSelectedTransform();
           }}
           onObjectChange={syncSelectedTransform}

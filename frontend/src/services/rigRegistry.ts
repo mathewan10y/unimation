@@ -4,11 +4,13 @@ import type { MotionTensor } from '../types/unimation';
 interface RigRegistry {
   sceneRoot: THREE.Object3D | null;
   bones: Map<string, THREE.Bone>;
+  orbitControls: { enabled: boolean } | null;
 }
 
 export const rigRegistry: RigRegistry = {
   sceneRoot: null,
   bones: new Map(),
+  orbitControls: null,
 };
 
 export function getBoneWorldPosition(

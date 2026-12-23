@@ -1,10 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Line, TransformControls } from '@react-three/drei';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
-import { getBoneWorldPosition } from '../../services/rigRegistry';
+import { getBoneWorldPosition, rigRegistry } from '../../services/rigRegistry';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
-import type { TrajectoryAnchor } from '../../types/unimation';
+import type { TrajectoryAnchor, Vec3 } from '../../types/unimation';
+
+function isValidVec3(p: Vec3 | undefined | null): p is Vec3 {
+  return (
+    Array.isArray(p) &&
+    p.length === 3 &&
+    Number.isFinite(p[0]) &&
+    Number.isFinite(p[1]) &&
+    Number.isFinite(p[2])
+  );
+}
 
 interface TrajectorySplineVisualProps {
   anchor: TrajectoryAnchor;
@@ -12,7 +22,7 @@ interface TrajectorySplineVisualProps {
   isSelected: boolean;
   isDrawing: boolean;
   onSelect: (id: string) => void;
-  onTargetRefMount: (id: string, group: THREE.Group | null) => void;
+  onSelectedTargetChange: (id: string, group: THREE.Group | null) => void;
 }
 
 function TrajectorySplineVisual({
@@ -21,16 +31,53 @@ function TrajectorySplineVisual({
   isSelected,
   isDrawing,
   onSelect,
-  onTargetRefMount,
+  onSelectedTargetChange,
 }: TrajectorySplineVisualProps) {
+  const attachTargetRef = useCallback(
+    (node: THREE.Group | null) => {
+      if (isSelected && !isDrawing) {
+        onSelectedTargetChange(anchor.id, node);
+      }
+    },
+    [anchor.id, isSelected, isDrawing, onSelectedTargetChange]
+  );
+
   const sampledPoints = useMemo(() => {
-    if (anchor.spline_points.length < 2) return null;
-    const vectors = anchor.spline_points.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
-    const curve = new THREE.CatmullRomCurve3(vectors, false, 'catmullrom', 0.5);
-    return curve.getPoints(48).map((v) => [v.x, v.y, v.z] as [number, number, number]);
+    if (!Array.isArray(anchor.spline_points) || anchor.spline_points.length < 2) {
+      return null;
+    }
+
+    // Filter finite points and deduplicate consecutive overlapping points so CatmullRomCurve3 never returns NaN
+    const distinctVectors: THREE.Vector3[] = [];
+    for (const pt of anchor.spline_points) {
+      if (!isValidVec3(pt)) continue;
+      const v = new THREE.Vector3(pt[0], pt[1], pt[2]);
+      if (
+        distinctVectors.length === 0 ||
+        distinctVectors[distinctVectors.length - 1].distanceToSquared(v) > 1e-6
+      ) {
+        distinctVectors.push(v);
+      }
+    }
+
+    if (distinctVectors.length < 2) return null;
+
+    const curve = new THREE.CatmullRomCurve3(distinctVectors, false, 'catmullrom', 0.5);
+    const rawSampled = curve.getPoints(48);
+    const cleanTuples: Vec3[] = [];
+    for (const v of rawSampled) {
+      if (Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)) {
+        cleanTuples.push([v.x, v.y, v.z]);
+      }
+    }
+    return cleanTuples.length >= 2 ? cleanTuples : null;
   }, [anchor.spline_points]);
 
   const color = isSelected || isActiveFrame ? '#00E5FF' : '#0891B2';
+  const safeTarget: Vec3 = isValidVec3(anchor.target_xyz) ? anchor.target_xyz : [0, 1, 0];
+  const validWaypoints = Array.isArray(anchor.spline_points)
+    ? anchor.spline_points.filter(isValidVec3)
+    : [];
 
   return (
     <group>
@@ -45,7 +92,7 @@ function TrajectorySplineVisual({
       )}
 
       {/* Point 0 anchor & intermediate control points */}
-      {anchor.spline_points.slice(0, -1).map((pt, idx) => (
+      {validWaypoints.slice(0, -1).map((pt, idx) => (
         <mesh key={idx} position={pt}>
           <sphereGeometry args={[idx === 0 ? 0.022 : 0.016, 12, 12]} />
           <meshBasicMaterial
@@ -56,10 +103,10 @@ function TrajectorySplineVisual({
         </mesh>
       ))}
 
-      {/* Selectable / Draggable Glowing Sphere at Final target_xyz */}
+      {/* Glowing Sphere at Final target_xyz (only 1 point -> renders solely as anchor marker sphere) */}
       <group
-        ref={(node) => onTargetRefMount(anchor.id, node)}
-        position={anchor.target_xyz}
+        ref={attachTargetRef}
+        position={safeTarget}
         onClick={(e) => {
           if (isDrawing) return;
           e.stopPropagation();
@@ -86,6 +133,7 @@ function TrajectorySplineVisual({
 
 export function TrajectoryOverlay() {
   const { camera } = useThree();
+
   const trajectories = useWorkspaceStore((s) => s.trajectories);
   const currentFrame = useWorkspaceStore((s) => s.currentFrame);
   const activeTrajectoryId = useWorkspaceStore((s) => s.activeTrajectoryId);
@@ -103,22 +151,30 @@ export function TrajectoryOverlay() {
   const lastAddTimestampRef = useRef<number>(0);
   const boneWorldPos = useRef(new THREE.Vector3(0, 1.0, 0));
 
-  const [targetRefs, setTargetRefs] = useState<Record<string, THREE.Group | null>>({});
+  const [selectedTarget, setSelectedTarget] = useState<{
+    id: string;
+    node: THREE.Group;
+  } | null>(null);
 
-  const handleTargetRefMount = (id: string, group: THREE.Group | null) => {
-    setTargetRefs((prev) => {
-      if (prev[id] === group) return prev;
-      return { ...prev, [id]: group };
-    });
-  };
+  const handleSelectedTargetChange = useCallback(
+    (id: string, node: THREE.Group | null) => {
+      setSelectedTarget((prev) => {
+        if (node) return { id, node };
+        return prev?.id === id ? null : prev;
+      });
+    },
+    []
+  );
 
-  // Ensure Point 0 is anchored if draw mode is entered without an initial point
+  // Anchor Point 0 to selectedBoneName's world position (or fallback [0, 1, 0]) when Draw Mode opens
   useEffect(() => {
     if (!isDrawingTrajectory || activeTrajectoryId || !selectedBoneName) return;
     const pos = getBoneWorldPosition(selectedBoneName, boneWorldPos.current);
-    if (pos) {
-      const round = (n: number) => Math.round(n * 1000) / 1000;
+    const round = (n: number) => (Number.isFinite(n) ? Math.round(n * 1000) / 1000 : 0);
+    if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y) && Number.isFinite(pos.z)) {
       addTrajectoryPoint([round(pos.x), round(pos.y), round(pos.z)]);
+    } else {
+      addTrajectoryPoint([0, 1, 0]);
     }
   }, [isDrawingTrajectory, activeTrajectoryId, selectedBoneName, addTrajectoryPoint]);
 
@@ -127,7 +183,7 @@ export function TrajectoryOverlay() {
     if (!plane || !isDrawingTrajectory) return;
 
     const pos = getBoneWorldPosition(selectedBoneName, boneWorldPos.current);
-    if (pos) {
+    if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y) && Number.isFinite(pos.z)) {
       plane.position.copy(pos);
     } else {
       plane.position.set(0, 1.0, 0);
@@ -147,18 +203,21 @@ export function TrajectoryOverlay() {
     pointerDownPosRef.current = null;
 
     if (Math.hypot(dx, dy) > 6) return;
+    if (
+      !Number.isFinite(e.point.x) ||
+      !Number.isFinite(e.point.y) ||
+      !Number.isFinite(e.point.z)
+    ) {
+      return;
+    }
 
     e.stopPropagation();
 
     const now = performance.now();
     const round = (n: number) => Math.round(n * 1000) / 1000;
-    const pt: [number, number, number] = [
-      round(e.point.x),
-      round(e.point.y),
-      round(e.point.z),
-    ];
+    const pt: Vec3 = [round(e.point.x), round(e.point.y), round(e.point.z)];
 
-    // Skip second click of a double-click if it's essentially identical
+    // Skip second click of a double-click if it lands on the same spot
     const activeAnchor = trajectories.find((t) => t.id === activeTrajectoryId);
     const lastPt = activeAnchor?.spline_points[activeAnchor.spline_points.length - 1];
     if (
@@ -180,19 +239,19 @@ export function TrajectoryOverlay() {
   };
 
   const selectedTargetGroup =
-    !isDrawingTrajectory && activeTrajectoryId
-      ? targetRefs[activeTrajectoryId] ?? null
-      : null;
+    selectedTarget && selectedTarget.id === activeTrajectoryId ? selectedTarget.node : null;
 
-  const syncTargetPosition = () => {
+  const syncTargetPosition = useCallback(() => {
     if (!activeTrajectoryId || !selectedTargetGroup) return;
-    const round = (n: number) => Math.round(n * 1000) / 1000;
+    const round = (n: number) => (Number.isFinite(n) ? Math.round(n * 1000) / 1000 : 0);
     updateTrajectoryTarget(activeTrajectoryId, [
       round(selectedTargetGroup.position.x),
       round(selectedTargetGroup.position.y),
       round(selectedTargetGroup.position.z),
     ]);
-  };
+  }, [activeTrajectoryId, selectedTargetGroup, updateTrajectoryTarget]);
+
+  const gizmoTarget = !isDrawingTrajectory && selectedTargetGroup ? selectedTargetGroup : null;
 
   return (
     <group name="UniMationTrajectoryOverlay">
@@ -204,18 +263,26 @@ export function TrajectoryOverlay() {
           isSelected={anchor.id === activeTrajectoryId}
           isDrawing={isDrawingTrajectory}
           onSelect={selectTrajectory}
-          onTargetRefMount={handleTargetRefMount}
+          onSelectedTargetChange={handleSelectedTargetChange}
         />
       ))}
 
-      {selectedTargetGroup && (
+      {gizmoTarget && (
         <TransformControls
-          object={selectedTargetGroup}
+          object={gizmoTarget}
           mode="translate"
           size={0.55}
-          onMouseDown={() => setIsDraggingGizmo(true)}
+          onMouseDown={() => {
+            setIsDraggingGizmo(true);
+            if (rigRegistry.orbitControls) {
+              rigRegistry.orbitControls.enabled = false;
+            }
+          }}
           onMouseUp={() => {
             setIsDraggingGizmo(false);
+            if (rigRegistry.orbitControls) {
+              rigRegistry.orbitControls.enabled = true;
+            }
             syncTargetPosition();
           }}
           onObjectChange={syncTargetPosition}
