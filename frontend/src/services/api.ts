@@ -10,6 +10,7 @@ import type {
   Quat,
   TrajectoryAnchor,
 } from '../types/unimation';
+import { rigRegistry } from './rigRegistry';
 
 export const USE_MOCK_API = true;
 
@@ -24,6 +25,13 @@ function sleep(ms: number): Promise<void> {
 
 function toQuatTuple(q: THREE.Quaternion): Quat {
   return [q.x, q.y, q.z, q.w];
+}
+
+function smoothstepWeight(frameIdx: number, anchorFrame: number, halfWindow = 15): number {
+  const dist = Math.abs(frameIdx - anchorFrame);
+  if (dist > halfWindow) return 0;
+  const u = 1 - dist / halfWindow;
+  return u * u * (3 - 2 * u);
 }
 
 function computeSemanticDeltaEuler(
@@ -44,6 +52,40 @@ function computeSemanticDeltaEuler(
     lower.startsWith('r_');
   const sideSign = isLeft ? 1 : isRight ? -1 : 0;
 
+  // Quadruped / Mech specific semantics
+  if (lower.includes('chassis')) {
+    return new THREE.Euler(
+      Math.sin(phase * 2) * 0.035,
+      Math.sin(phase) * 0.05,
+      Math.cos(phase) * 0.03
+    );
+  }
+  if (lower.includes('turret')) {
+    return new THREE.Euler(0, Math.sin(phase * 0.5) * 0.45, 0);
+  }
+  if (lower.includes('tail')) {
+    const tipBoost = lower.includes('tip') ? 1.5 : 1.0;
+    return new THREE.Euler(
+      Math.sin(phase * 2) * 0.1 * tipBoost,
+      Math.sin(phase * 2 + (lower.includes('tip') ? 0.6 : 0)) * 0.25 * tipBoost,
+      0
+    );
+  }
+  if (lower.includes('sensor')) {
+    return new THREE.Euler(Math.sin(phase) * 0.08, Math.sin(phase * 0.5) * 0.22, 0);
+  }
+  if (lower.includes('paw')) {
+    const isFront = lower.includes('front');
+    const gaitPhase = phase + ((isFront ? isLeft : isRight) ? 0 : Math.PI);
+    return new THREE.Euler(Math.max(0, Math.sin(gaitPhase + 0.8)) * 0.35, 0, 0);
+  }
+  if (lower.includes('front_') || lower.includes('rear_')) {
+    const isFront = lower.includes('front');
+    const gaitPhase = phase + ((isFront ? isLeft : isRight) ? 0 : Math.PI);
+    return new THREE.Euler(Math.sin(gaitPhase) * 0.3, 0, 0);
+  }
+
+  // Humanoid semantics
   if (lower.includes('hips') || lower.includes('pelvis') || lower === 'root') {
     return new THREE.Euler(
       Math.sin(phase) * 0.04,
@@ -111,7 +153,7 @@ function computeSemanticDeltaEuler(
     return new THREE.Euler(Math.sin(phase + (isLeft ? Math.PI : 0)) * 0.15, 0, 0);
   }
 
-  // Fallback for arbitrary non-humanoid bones (tails, wings, mechanical joints, etc.)
+  // Fallback for arbitrary bones
   const offset = boneIndex * 0.35;
   return new THREE.Euler(
     Math.sin(phase + offset) * 0.09,
@@ -196,29 +238,19 @@ export async function generateMotion(
   };
 }
 
-function findAffectedLimbBones(jointName: string, allBoneNames: string[]): string[] {
-  const lower = jointName.toLowerCase();
-  const isLeft = lower.includes('left') || lower.includes('_l') || lower.includes('.l');
-  const isRight = lower.includes('right') || lower.includes('_r') || lower.includes('.r');
-
-  return allBoneNames.filter((name) => {
-    if (name === jointName) return true;
-    const n = name.toLowerCase();
-    const matchesSide =
-      (isLeft && (n.includes('left') || n.includes('_l') || n.includes('.l'))) ||
-      (isRight && (n.includes('right') || n.includes('_r') || n.includes('.r')));
-    if (!matchesSide) return false;
-    return n.includes('arm') || n.includes('shoulder') || n.includes('hand') || n.includes('leg');
-  });
-}
-
-function computeTrajectoryInfluence(
-  frameIdx: number,
-  anchor: TrajectoryAnchor
-): number {
-  const sigma = 14;
-  const dist = frameIdx - anchor.frame_index;
-  return Math.exp(-(dist * dist) / (2 * sigma * sigma));
+function getTargetAndParentBones(
+  anchor: TrajectoryAnchor,
+  allBoneNames: string[]
+): { primary: string; parent: string | null } {
+  const liveBone = rigRegistry.bones.get(anchor.joint_name);
+  if (liveBone?.parent && (liveBone.parent as THREE.Bone).isBone) {
+    return { primary: anchor.joint_name, parent: liveBone.parent.name };
+  }
+  const idx = allBoneNames.indexOf(anchor.joint_name);
+  return {
+    primary: anchor.joint_name,
+    parent: idx > 0 ? allBoneNames[idx - 1] : null,
+  };
 }
 
 export async function auditMotion(request: AuditRequest): Promise<AuditResponse> {
@@ -261,39 +293,48 @@ export async function auditMotion(request: AuditRequest): Promise<AuditResponse>
     for (const [boneName, rawQuat] of Object.entries(frame.joint_rotations)) {
       q.set(rawQuat[0], rawQuat[1], rawQuat[2], rawQuat[3]);
 
-      // Apply baseline IK posture stabilization so Raw vs. Audited toggle is visibly distinct
       const lower = boneName.toLowerCase();
       let pitchBias = 0;
       let yawBias = 0;
       let rollBias = 0;
 
+      // Baseline IK posture stabilization so Raw vs. Audited is always visible
       if (lower.includes('spine') || lower.includes('chest')) {
         pitchBias += 0.14;
         yawBias += Math.sin(t) * 0.08;
       } else if (lower.includes('arm') || lower.includes('forearm') || lower.includes('hand')) {
-        pitchBias -= 0.22;
-        rollBias += lower.includes('left') ? -0.14 : 0.14;
+        pitchBias -= 0.18;
+        rollBias += lower.includes('left') ? -0.12 : 0.12;
       }
 
-      // Apply trajectory-anchored IK pulls around each anchored frame_index
+      // Smoothstep-blended IK bias (±15 frames) on targeted bone and its parent around each TrajectoryAnchor
       for (const anchor of request.trajectories) {
-        const affected = findAffectedLimbBones(anchor.joint_name, allBoneNames);
-        if (affected.includes(boneName)) {
-          const weight = computeTrajectoryInfluence(frameIdx, anchor);
-          const targetBiasX = Math.max(-0.85, Math.min(0.85, (anchor.target_xyz[1] - 0.8) * 0.65));
-          const targetBiasY = Math.max(-0.85, Math.min(0.85, anchor.target_xyz[0] * 0.55));
-          const targetBiasZ = Math.max(-0.6, Math.min(0.6, (anchor.target_xyz[2] - 0.2) * 0.45));
-          const boneScale = boneName === anchor.joint_name ? 1.0 : 0.6;
-          pitchBias += targetBiasX * weight * boneScale;
-          yawBias += targetBiasY * weight * boneScale;
-          rollBias += targetBiasZ * weight * boneScale;
-        }
+        const { primary, parent } = getTargetAndParentBones(anchor, allBoneNames);
+        const isPrimary = boneName === primary;
+        const isParent = parent !== null && boneName === parent;
+        if (!isPrimary && !isParent) continue;
+
+        const weight = smoothstepWeight(frameIdx, anchor.frame_index, 15);
+        if (weight <= 0) continue;
+
+        const boneScale = isPrimary ? 1.0 : 0.65;
+        const dx = anchor.target_xyz[0];
+        const dy = anchor.target_xyz[1] - 0.8;
+        const dz = anchor.target_xyz[2];
+
+        const reachPitch = THREE.MathUtils.clamp(-dy * 0.75 - dz * 0.45, -1.05, 1.05);
+        const reachYaw = THREE.MathUtils.clamp(dx * 0.75, -1.05, 1.05);
+        const reachRoll = THREE.MathUtils.clamp(dx * 0.45, -0.75, 0.75);
+
+        pitchBias += reachPitch * weight * boneScale;
+        yawBias += reachYaw * weight * boneScale;
+        rollBias += reachRoll * weight * boneScale;
       }
 
       // Subtle object-aware clearance bias if scene objects exist
       if (request.objects.length > 0 && (lower.includes('hand') || lower.includes('wrist'))) {
         const firstObj = request.objects[0];
-        pitchBias += (firstObj.position[1] - 0.5) * 0.12;
+        pitchBias += (firstObj.position[1] - 0.5) * 0.14;
       }
 
       if (pitchBias !== 0 || yawBias !== 0 || rollBias !== 0) {
@@ -305,7 +346,6 @@ export async function auditMotion(request: AuditRequest): Promise<AuditResponse>
       nextJoints[boneName] = toQuatTuple(q);
     }
 
-    // Ground-locked root translation stabilization
     const [rx, ry, rz] = frame.root_translation;
     return {
       root_translation: [rx * 0.75, Math.max(0, ry * 0.65), rz * 1.15],

@@ -32,7 +32,7 @@ export function RightPanel() {
   const trajectories = useWorkspaceStore((s) => s.trajectories);
   const activeTrajectoryId = useWorkspaceStore((s) => s.activeTrajectoryId);
   const childOfBindings = useWorkspaceStore((s) => s.childOfBindings);
-  const selectedBone = useWorkspaceStore((s) => s.selectedBone);
+  const selectedBoneName = useWorkspaceStore((s) => s.selectedBoneName);
 
   const setViewMode = useWorkspaceStore((s) => s.setViewMode);
   const setIsAuditing = useWorkspaceStore((s) => s.setIsAuditing);
@@ -48,7 +48,6 @@ export function RightPanel() {
   const addChildOfBinding = useWorkspaceStore((s) => s.addChildOfBinding);
   const removeChildOfBinding = useWorkspaceStore((s) => s.removeChildOfBinding);
 
-  // Local state for Bind Child-Of form (derived fallbacks avoid setState-in-effect)
   const [bindObjectId, setBindObjectId] = useState<string>('');
   const [bindJoint, setBindJoint] = useState<string>('');
   const [bindStartFrame, setBindStartFrame] = useState<number>(30);
@@ -64,8 +63,8 @@ export function RightPanel() {
   const effectiveBindJoint =
     boneNames.includes(bindJoint)
       ? bindJoint
-      : selectedBone && boneNames.includes(selectedBone)
-        ? selectedBone
+      : selectedBoneName && boneNames.includes(selectedBoneName)
+        ? selectedBoneName
         : boneNames[0] ?? '';
 
   const selectedObject = objects.find((o) => o.id === selectedObjectId) ?? null;
@@ -108,7 +107,7 @@ export function RightPanel() {
 
   const handleExport = async () => {
     if (!rigRegistry.sceneRoot) {
-      setStatusMessage('Load a .glb rig first to export');
+      setStatusMessage('Load a .glb rig or demo rig first to export');
       return;
     }
     setIsExporting(true);
@@ -178,8 +177,8 @@ export function RightPanel() {
               onClick={() => setViewMode('raw')}
               className={`rounded-md py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                 viewMode === 'raw'
-                  ? 'bg-[#00E5FF]/15 text-[#00E5FF] border border-[#00E5FF]/40'
-                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  ? 'border border-[#00E5FF]/40 bg-[#00E5FF]/15 text-[#00E5FF]'
+                  : 'border border-transparent text-slate-400 hover:text-slate-200'
               }`}
             >
               Raw
@@ -190,8 +189,8 @@ export function RightPanel() {
               onClick={() => setViewMode('audited')}
               className={`rounded-md py-1.5 text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
                 viewMode === 'audited'
-                  ? 'bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/50'
-                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  ? 'border border-[#F59E0B]/50 bg-[#F59E0B]/20 text-[#F59E0B]'
+                  : 'border border-transparent text-slate-400 hover:text-slate-200'
               }`}
             >
               Audited
@@ -260,29 +259,44 @@ export function RightPanel() {
             </p>
           ) : (
             <div className="space-y-2">
-              <div className="flex flex-wrap gap-1">
-                {objects.map((obj) => (
-                  <button
-                    key={obj.id}
-                    type="button"
-                    onClick={() => selectObject(obj.id)}
-                    className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                      obj.id === selectedObjectId
-                        ? 'border-[#00E5FF]/50 bg-[#00E5FF]/15 text-[#00E5FF]'
-                        : 'border-[#232936] bg-[#0B0D12] text-slate-300 hover:border-slate-600'
-                    }`}
-                  >
-                    {obj.name}
-                  </button>
-                ))}
+              <div className="flex flex-wrap gap-1.5">
+                {objects.map((obj) => {
+                  const isBound = childOfBindings.some((b) => b.object_id === obj.id);
+                  return (
+                    <button
+                      key={obj.id}
+                      type="button"
+                      onClick={() => selectObject(obj.id)}
+                      className={`flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                        obj.id === selectedObjectId
+                          ? 'border-[#00E5FF]/50 bg-[#00E5FF]/15 text-[#00E5FF]'
+                          : 'border-[#232936] bg-[#0B0D12] text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <span>{obj.name}</span>
+                      {isBound && (
+                        <span className="rounded bg-[#F59E0B]/20 px-1 py-0.2 font-mono text-[9px] font-bold text-[#F59E0B] border border-[#F59E0B]/40">
+                          BOUND
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
 
               {selectedObject && (
-                <div className="rounded-lg border border-[#232936] bg-[#0B0D12]/80 p-2.5 space-y-2.5">
+                <div className="space-y-2.5 rounded-lg border border-[#232936] bg-[#0B0D12]/80 p-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="font-mono text-xs font-semibold text-[#00E5FF]">
-                      {selectedObject.name}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-xs font-semibold text-[#00E5FF]">
+                        {selectedObject.name}
+                      </span>
+                      {childOfBindings.some((b) => b.object_id === selectedObject.id) && (
+                        <span className="rounded border border-[#F59E0B]/40 bg-[#F59E0B]/15 px-1.5 py-0.2 font-mono text-[9px] font-bold text-[#F59E0B]">
+                          BOUND
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={() => removeObject(selectedObject.id)}
@@ -377,7 +391,8 @@ export function RightPanel() {
                           {traj.joint_name}
                         </div>
                         <div className="text-[10px] text-slate-400">
-                          Frame {traj.frame_index} • {traj.spline_points.length} pts
+                          Frame {traj.frame_index} • {traj.spline_points.length} pts • [
+                          {traj.target_xyz.map((n) => n.toFixed(2)).join(', ')}]
                         </div>
                       </div>
                     </button>
@@ -481,7 +496,7 @@ export function RightPanel() {
                 return (
                   <li
                     key={`${b.object_id}-${b.parent_joint}-${i}`}
-                    className="flex items-center justify-between rounded border border-[#232936] bg-[#0B0D12] px-2 py-1 text-[11px]"
+                    className="flex items-center justify-between rounded border border-[#F59E0B]/30 bg-[#0B0D12] px-2 py-1 text-[11px]"
                   >
                     <span className="truncate font-mono text-slate-300">
                       {objName} → {b.parent_joint} [{b.start_frame}–{b.end_frame}]
@@ -489,7 +504,7 @@ export function RightPanel() {
                     <button
                       type="button"
                       onClick={() => removeChildOfBinding(i)}
-                      title="Unbind"
+                      title="Delete Binding"
                       className="ml-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
                     >
                       <Unlink className="h-3 w-3" />

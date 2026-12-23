@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { DemoRigPreset } from '../services/proceduralRigs';
 import type {
   ChildOfBinding,
   MotionTensor,
@@ -10,13 +11,17 @@ import type {
   ViewMode,
 } from '../types/unimation';
 
+export type RigStatus = 'empty' | 'rigged' | 'unrigged';
+export type CameraPresetView = 'front' | 'side' | 'top' | 'iso';
+
 export interface WorkspaceState {
   // Rig state
   rigUrl: string | null;
   rigFileName: string | null;
+  rigStatus: RigStatus;
   boneNames: string[];
   restPose: Record<string, Quat>;
-  selectedBone: string | null;
+  selectedBoneName: string | null;
   showSkeletonHelper: boolean;
   wireframe: boolean;
   poseResetToken: number;
@@ -35,6 +40,7 @@ export interface WorkspaceState {
   auditedMotion: MotionTensor | null;
   viewMode: ViewMode;
   auditLatencyMs: number | null;
+  motionVersion: number;
   isGenerating: boolean;
   isAuditing: boolean;
   isExporting: boolean;
@@ -52,10 +58,15 @@ export interface WorkspaceState {
   activeTrajectoryId: string | null;
   childOfBindings: ChildOfBinding[];
 
+  // Camera presets
+  cameraPreset: { view: CameraPresetView; token: number } | null;
+
   // Actions — Rig
   setRigFile: (url: string, fileName: string) => void;
+  loadDemoRig: (preset: DemoRigPreset) => void;
   setExtractedBones: (boneNames: string[], restPose: Record<string, Quat>) => void;
-  setSelectedBone: (boneName: string | null) => void;
+  setRigStatus: (status: RigStatus) => void;
+  setSelectedBoneName: (boneName: string | null) => void;
   toggleSkeletonHelper: () => void;
   toggleWireframe: () => void;
   resetPose: () => void;
@@ -78,22 +89,28 @@ export interface WorkspaceState {
   // Actions — Objects
   addObject: (type: SceneObject['type']) => void;
   selectObject: (id: string | null) => void;
-  updateObject: (id: string, patch: Partial<Pick<SceneObject, 'name' | 'position' | 'dimensions'>>) => void;
+  updateObject: (
+    id: string,
+    patch: Partial<Pick<SceneObject, 'name' | 'position' | 'dimensions'>>
+  ) => void;
   removeObject: (id: string) => void;
   setTransformMode: (mode: TransformMode) => void;
   setIsDraggingGizmo: (dragging: boolean) => void;
 
   // Actions — Trajectories
-  setDrawingTrajectory: (drawing: boolean) => void;
-  toggleDrawingTrajectory: () => void;
+  toggleDrawingTrajectory: (initialBoneWorldPos?: Vec3 | null) => void;
   addTrajectoryPoint: (point: Vec3) => void;
   finishActiveTrajectory: () => void;
   selectTrajectory: (id: string | null) => void;
+  updateTrajectoryTarget: (id: string, target: Vec3) => void;
   removeTrajectory: (id: string) => void;
 
   // Actions — Child-Of Bindings
   addChildOfBinding: (binding: ChildOfBinding) => void;
   removeChildOfBinding: (index: number) => void;
+
+  // Actions — Camera
+  triggerCameraPreset: (view: CameraPresetView) => void;
 }
 
 const DEFAULT_DIMENSIONS: Record<SceneObject['type'], Vec3> = {
@@ -110,9 +127,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   // Rig defaults
   rigUrl: null,
   rigFileName: null,
+  rigStatus: 'empty',
   boneNames: [],
   restPose: {},
-  selectedBone: null,
+  selectedBoneName: null,
   showSkeletonHelper: true,
   wireframe: false,
   poseResetToken: 0,
@@ -131,6 +149,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   auditedMotion: null,
   viewMode: 'raw',
   auditLatencyMs: null,
+  motionVersion: 0,
   isGenerating: false,
   isAuditing: false,
   isExporting: false,
@@ -148,6 +167,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   activeTrajectoryId: null,
   childOfBindings: [],
 
+  // Camera defaults
+  cameraPreset: null,
+
   setRigFile: (url, fileName) => {
     const prevUrl = get().rigUrl;
     if (prevUrl && prevUrl.startsWith('blob:')) {
@@ -156,9 +178,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       rigUrl: url,
       rigFileName: fileName,
+      rigStatus: 'empty',
       boneNames: [],
       restPose: {},
-      selectedBone: null,
+      selectedBoneName: null,
       rawMotion: null,
       auditedMotion: null,
       sessionId: null,
@@ -171,7 +194,36 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       activeTrajectoryId: null,
       isDrawingTrajectory: false,
       childOfBindings: [],
-      statusMessage: `Loaded ${fileName}`,
+      statusMessage: `Loading ${fileName}...`,
+    });
+  },
+
+  loadDemoRig: (preset) => {
+    const prevUrl = get().rigUrl;
+    if (prevUrl && prevUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(prevUrl);
+    }
+    const label = preset === 'humanoid' ? 'Demo_Humanoid_15B' : 'Demo_Quadruped_Mech_14B';
+    set({
+      rigUrl: `preset://${preset}`,
+      rigFileName: label,
+      rigStatus: 'empty',
+      boneNames: [],
+      restPose: {},
+      selectedBoneName: null,
+      rawMotion: null,
+      auditedMotion: null,
+      sessionId: null,
+      auditLatencyMs: null,
+      viewMode: 'raw',
+      isPlaying: false,
+      currentFrame: 0,
+      poseActive: false,
+      trajectories: [],
+      activeTrajectoryId: null,
+      isDrawingTrajectory: false,
+      childOfBindings: [],
+      statusMessage: `Loaded built-in ${label}`,
     });
   },
 
@@ -179,16 +231,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) => ({
       boneNames,
       restPose,
-      selectedBone:
-        state.selectedBone && boneNames.includes(state.selectedBone)
-          ? state.selectedBone
+      rigStatus: boneNames.length > 0 ? 'rigged' : 'unrigged',
+      selectedBoneName:
+        state.selectedBoneName && boneNames.includes(state.selectedBoneName)
+          ? state.selectedBoneName
           : boneNames[0] ?? null,
     })),
 
-  setSelectedBone: (boneName) =>
+  setRigStatus: (rigStatus) => set({ rigStatus }),
+
+  setSelectedBoneName: (boneName) =>
     set({
-      selectedBone: boneName,
+      selectedBoneName: boneName,
       activeTrajectoryId: null,
+      isDrawingTrajectory: false,
     }),
 
   toggleSkeletonHelper: () =>
@@ -227,6 +283,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setViewMode: (viewMode) =>
     set((state) => ({
       viewMode,
+      motionVersion: state.motionVersion + 1,
       poseActive: Boolean(viewMode === 'audited' ? state.auditedMotion : state.rawMotion),
     })),
 
@@ -236,27 +293,29 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setStatusMessage: (statusMessage) => set({ statusMessage }),
 
   setGeneratedMotion: (sessionId, rawMotion) =>
-    set({
+    set((state) => ({
       sessionId,
       rawMotion,
       auditedMotion: null,
       auditLatencyMs: null,
       viewMode: 'raw',
+      motionVersion: state.motionVersion + 1,
       fps: rawMotion.fps || 30,
       maxTimelineFrame: Math.max(120, rawMotion.total_frames - 1),
       currentFrame: 0,
       poseActive: true,
       statusMessage: `Generated ${rawMotion.total_frames} frames @ ${rawMotion.fps} FPS`,
-    }),
+    })),
 
   setAuditedMotion: (auditedMotion, latencyMs) =>
-    set({
+    set((state) => ({
       auditedMotion,
       auditLatencyMs: latencyMs,
       viewMode: 'audited',
+      motionVersion: state.motionVersion + 1,
       poseActive: true,
       statusMessage: `IK Audit complete (${latencyMs}ms)`,
-    }),
+    })),
 
   addObject: (type) => {
     const existingCount = get().objects.filter((o) => o.type === type).length;
@@ -278,9 +337,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   selectObject: (id) =>
-    set({
+    set((state) => ({
       selectedObjectId: id,
-    }),
+      activeTrajectoryId: id ? null : state.activeTrajectoryId,
+    })),
 
   updateObject: (id, patch) =>
     set((state) => ({
@@ -297,27 +357,39 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setTransformMode: (transformMode) => set({ transformMode }),
   setIsDraggingGizmo: (isDraggingGizmo) => set({ isDraggingGizmo }),
 
-  setDrawingTrajectory: (drawing) =>
-    set({
-      isDrawingTrajectory: drawing,
-      activeTrajectoryId: drawing ? get().activeTrajectoryId : null,
-      selectedObjectId: drawing ? null : get().selectedObjectId,
-    }),
-
-  toggleDrawingTrajectory: () => {
+  toggleDrawingTrajectory: (initialBoneWorldPos) => {
     const state = get();
     if (!state.isDrawingTrajectory) {
-      if (!state.selectedBone) {
+      if (!state.selectedBoneName) {
         set({ statusMessage: 'Select a bone from the hierarchy first to anchor a trajectory' });
         return;
       }
-      set({
-        isDrawingTrajectory: true,
-        activeTrajectoryId: null,
-        selectedObjectId: null,
-        isPlaying: false,
-        statusMessage: `Click viewport to place spline points for ${state.selectedBone} @ Frame ${state.currentFrame}`,
-      });
+
+      if (initialBoneWorldPos) {
+        const newAnchor: TrajectoryAnchor = {
+          id: createId('traj'),
+          joint_name: state.selectedBoneName,
+          frame_index: state.currentFrame,
+          target_xyz: initialBoneWorldPos,
+          spline_points: [initialBoneWorldPos],
+        };
+        set({
+          isDrawingTrajectory: true,
+          trajectories: [...state.trajectories, newAnchor],
+          activeTrajectoryId: newAnchor.id,
+          selectedObjectId: null,
+          isPlaying: false,
+          statusMessage: `Point 0 anchored to ${state.selectedBoneName} @ Frame ${state.currentFrame} — Click viewport to add waypoints`,
+        });
+      } else {
+        set({
+          isDrawingTrajectory: true,
+          activeTrajectoryId: null,
+          selectedObjectId: null,
+          isPlaying: false,
+          statusMessage: `Click viewport to place spline points for ${state.selectedBoneName} @ Frame ${state.currentFrame}`,
+        });
+      }
     } else {
       set({
         isDrawingTrajectory: false,
@@ -328,7 +400,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   addTrajectoryPoint: (point) => {
     const state = get();
-    const jointName = state.selectedBone;
+    const jointName = state.selectedBoneName;
     if (!jointName) return;
 
     const frameIndex = state.currentFrame;
@@ -363,10 +435,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   finishActiveTrajectory: () =>
-    set({
+    set((state) => ({
       isDrawingTrajectory: false,
-      activeTrajectoryId: null,
-    }),
+      statusMessage: state.activeTrajectoryId
+        ? 'Committed trajectory anchor'
+        : state.statusMessage,
+    })),
 
   selectTrajectory: (id) => {
     const anchor = get().trajectories.find((t) => t.id === id);
@@ -376,12 +450,28 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
     set({
       activeTrajectoryId: anchor.id,
-      selectedBone: anchor.joint_name,
+      selectedObjectId: null,
+      selectedBoneName: anchor.joint_name,
       currentFrame: anchor.frame_index,
       poseActive: true,
       isPlaying: false,
+      isDrawingTrajectory: false,
     });
   },
+
+  updateTrajectoryTarget: (id, target) =>
+    set((state) => ({
+      trajectories: state.trajectories.map((t) => {
+        if (t.id !== id) return t;
+        const pts = t.spline_points.length > 0 ? [...t.spline_points] : [target];
+        pts[pts.length - 1] = target;
+        return {
+          ...t,
+          target_xyz: target,
+          spline_points: pts,
+        };
+      }),
+    })),
 
   removeTrajectory: (id) =>
     set((state) => ({
@@ -398,5 +488,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   removeChildOfBinding: (index) =>
     set((state) => ({
       childOfBindings: state.childOfBindings.filter((_, i) => i !== index),
+    })),
+
+  triggerCameraPreset: (view) =>
+    set((state) => ({
+      cameraPreset: { view, token: (state.cameraPreset?.token ?? 0) + 1 },
     })),
 }));

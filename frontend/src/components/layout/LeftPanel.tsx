@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import {
+  AlertTriangle,
   Bone,
+  Bot,
   Box,
   Circle,
   Coffee,
@@ -9,8 +11,10 @@ import {
   Sparkles,
   Spline,
   Upload,
+  User,
 } from 'lucide-react';
 import { generateMotion } from '../../services/api';
+import { getBoneWorldPosition } from '../../services/rigRegistry';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 
 export function LeftPanel() {
@@ -19,16 +23,19 @@ export function LeftPanel() {
   const [isDragOver, setIsDragOver] = useState(false);
 
   const rigFileName = useWorkspaceStore((s) => s.rigFileName);
+  const rigStatus = useWorkspaceStore((s) => s.rigStatus);
+  const rigUrl = useWorkspaceStore((s) => s.rigUrl);
   const boneNames = useWorkspaceStore((s) => s.boneNames);
   const restPose = useWorkspaceStore((s) => s.restPose);
-  const selectedBone = useWorkspaceStore((s) => s.selectedBone);
+  const selectedBoneName = useWorkspaceStore((s) => s.selectedBoneName);
   const prompt = useWorkspaceStore((s) => s.prompt);
   const isGenerating = useWorkspaceStore((s) => s.isGenerating);
   const isDrawingTrajectory = useWorkspaceStore((s) => s.isDrawingTrajectory);
   const currentFrame = useWorkspaceStore((s) => s.currentFrame);
 
   const setRigFile = useWorkspaceStore((s) => s.setRigFile);
-  const setSelectedBone = useWorkspaceStore((s) => s.setSelectedBone);
+  const loadDemoRig = useWorkspaceStore((s) => s.loadDemoRig);
+  const setSelectedBoneName = useWorkspaceStore((s) => s.setSelectedBoneName);
   const setPrompt = useWorkspaceStore((s) => s.setPrompt);
   const setIsGenerating = useWorkspaceStore((s) => s.setIsGenerating);
   const setGeneratedMotion = useWorkspaceStore((s) => s.setGeneratedMotion);
@@ -66,7 +73,7 @@ export function LeftPanel() {
 
   const handleGenerate = async () => {
     if (boneNames.length === 0) {
-      setStatusMessage('Upload a .glb rig with a skeleton first');
+      setStatusMessage('Upload a rigged .glb or load a built-in demo rig first');
       return;
     }
     if (!prompt.trim()) {
@@ -87,16 +94,24 @@ export function LeftPanel() {
     }
   };
 
+  const handleToggleDrawTrajectory = () => {
+    const pos = getBoneWorldPosition(selectedBoneName);
+    const round = (n: number) => Math.round(n * 1000) / 1000;
+    toggleDrawingTrajectory(
+      pos ? [round(pos.x), round(pos.y), round(pos.z)] : null
+    );
+  };
+
   return (
     <aside className="flex h-full w-72 shrink-0 flex-col border-r border-[#232936] bg-[#141821] text-slate-200">
-      {/* 1. Rig Uploader */}
+      {/* 1. Rig Uploader & Built-In Demo Rigs */}
       <div className="border-b border-[#232936] p-3.5">
         <div className="mb-2 flex items-center justify-between">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             Arbitrary Rig (.GLB)
           </span>
           {boneNames.length > 0 && (
-            <span className="rounded bg-[#00E5FF]/10 px-1.5 py-0.5 font-mono text-[10px] text-[#00E5FF] border border-[#00E5FF]/30">
+            <span className="rounded border border-[#00E5FF]/30 bg-[#00E5FF]/10 px-1.5 py-0.5 font-mono text-[10px] text-[#00E5FF]">
               {boneNames.length} bones
             </span>
           )}
@@ -123,7 +138,7 @@ export function LeftPanel() {
           }}
           onDragLeave={() => setIsDragOver(false)}
           onDrop={handleDrop}
-          className={`flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed px-3 py-3 text-center transition-colors ${
+          className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-dashed px-3 py-2.5 text-center transition-colors ${
             isDragOver
               ? 'border-[#00E5FF] bg-[#00E5FF]/10 text-[#00E5FF]'
               : 'border-[#2D3548] bg-[#0B0D12]/60 text-slate-300 hover:border-[#00E5FF]/60 hover:bg-[#0B0D12]'
@@ -137,6 +152,39 @@ export function LeftPanel() {
             Y-up glTF 2.0 • Mixamo / RPM / Custom
           </span>
         </div>
+
+        {/* Built-in Procedural Rigged Presets */}
+        <div className="mt-2.5">
+          <span className="mb-1.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            Load Demo Rig
+          </span>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => loadDemoRig('humanoid')}
+              className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                rigUrl === 'preset://humanoid'
+                  ? 'border-[#00E5FF]/60 bg-[#00E5FF]/15 text-[#00E5FF]'
+                  : 'border-[#232936] bg-[#0B0D12]/80 text-slate-300 hover:border-[#00E5FF]/50 hover:text-[#00E5FF]'
+              }`}
+            >
+              <User className="h-3.5 w-3.5 shrink-0" />
+              Humanoid (15)
+            </button>
+            <button
+              type="button"
+              onClick={() => loadDemoRig('quadruped')}
+              className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                rigUrl === 'preset://quadruped'
+                  ? 'border-[#00E5FF]/60 bg-[#00E5FF]/15 text-[#00E5FF]'
+                  : 'border-[#232936] bg-[#0B0D12]/80 text-slate-300 hover:border-[#00E5FF]/50 hover:text-[#00E5FF]'
+              }`}
+            >
+              <Bot className="h-3.5 w-3.5 shrink-0" />
+              Mech Quad (14)
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* 2. Prompt & Generate Motion */}
@@ -147,7 +195,7 @@ export function LeftPanel() {
         <textarea
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
-          rows={3}
+          rows={2}
           placeholder="Describe character motion..."
           className="w-full resize-none rounded-lg border border-[#232936] bg-[#0B0D12] px-2.5 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:border-[#00E5FF] focus:outline-none"
         />
@@ -156,7 +204,7 @@ export function LeftPanel() {
           type="button"
           onClick={handleGenerate}
           disabled={isGenerating || boneNames.length === 0}
-          className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-lg bg-[#00E5FF] px-3 py-2 text-xs font-semibold text-[#0B0D12] shadow-[0_0_14px_rgba(0,229,255,0.25)] transition-all hover:bg-[#33ECFF] disabled:cursor-not-allowed disabled:bg-[#232936] disabled:text-slate-500 disabled:shadow-none cursor-pointer"
+          className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-[#00E5FF] px-3 py-2 text-xs font-semibold text-[#0B0D12] shadow-[0_0_14px_rgba(0,229,255,0.25)] transition-all hover:bg-[#33ECFF] disabled:cursor-not-allowed disabled:bg-[#232936] disabled:text-slate-500 disabled:shadow-none cursor-pointer"
         >
           {isGenerating ? (
             <>
@@ -213,11 +261,11 @@ export function LeftPanel() {
           </span>
           <button
             type="button"
-            onClick={toggleDrawingTrajectory}
-            disabled={!selectedBone}
+            onClick={handleToggleDrawTrajectory}
+            disabled={!selectedBoneName}
             title={
-              selectedBone
-                ? `Draw spline for ${selectedBone} @ Frame ${currentFrame}`
+              selectedBoneName
+                ? `Draw spline for ${selectedBoneName} @ Frame ${currentFrame}`
                 : 'Select a bone first'
             }
             className={`flex items-center gap-1 rounded px-2 py-1 text-[10px] font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
@@ -227,7 +275,7 @@ export function LeftPanel() {
             }`}
           >
             <Spline className="h-3 w-3" />
-            {isDrawingTrajectory ? 'Drawing...' : 'Draw Trajectory'}
+            {isDrawingTrajectory ? 'Finish Spline' : 'Draw Trajectory'}
           </button>
         </div>
 
@@ -243,25 +291,35 @@ export function LeftPanel() {
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-[#232936] bg-[#0B0D12]/60 p-1">
-          {boneNames.length === 0 ? (
+          {rigStatus === 'unrigged' ? (
+            <div className="m-1.5 rounded-lg border border-[#F59E0B]/50 bg-[#F59E0B]/10 p-3 text-left text-xs text-[#FBBF24]">
+              <div className="mb-1.5 flex items-center gap-1.5 font-semibold text-[#F59E0B]">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>Unrigged Mesh</span>
+              </div>
+              <p className="leading-relaxed text-amber-200/90">
+                Static mesh detected (0 bones). Upload a rigged .glb or load a built-in demo rig above.
+              </p>
+            </div>
+          ) : boneNames.length === 0 ? (
             <div className="flex h-full items-center justify-center p-4 text-center text-xs text-slate-500">
-              No rig loaded. Upload a .glb file to inspect its skeleton hierarchy.
+              No rig loaded. Upload a .glb file or load a built-in demo rig above.
             </div>
           ) : filteredBones.length === 0 ? (
             <div className="p-3 text-center text-xs text-slate-500">No matching bones</div>
           ) : (
             <ul className="space-y-0.5">
               {filteredBones.map((boneName) => {
-                const isSelected = boneName === selectedBone;
+                const isSelected = boneName === selectedBoneName;
                 return (
                   <li key={boneName}>
                     <button
                       type="button"
-                      onClick={() => setSelectedBone(boneName)}
+                      onClick={() => setSelectedBoneName(boneName)}
                       className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left font-mono text-[11px] transition-colors cursor-pointer ${
                         isSelected
-                          ? 'bg-[#00E5FF]/15 text-[#00E5FF] border border-[#00E5FF]/40'
-                          : 'text-slate-300 hover:bg-white/5 border border-transparent'
+                          ? 'border border-[#00E5FF]/40 bg-[#00E5FF]/15 text-[#00E5FF]'
+                          : 'border border-transparent text-slate-300 hover:bg-white/5'
                       }`}
                     >
                       <Bone

@@ -1,21 +1,56 @@
-import { useCallback, useEffect, useState, type DragEvent } from 'react';
-import { Canvas } from '@react-three/fiber';
+import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
+import { Canvas, useThree } from '@react-three/fiber';
 import { Grid, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
-import { Bone, Box as BoxIcon, Check, RotateCcw, Spline, Upload } from 'lucide-react';
-import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
+import { Bone, Box as BoxIcon, Camera, Check, RotateCcw, Spline, Upload } from 'lucide-react';
+import { useWorkspaceStore, type CameraPresetView } from '../../store/useWorkspaceStore';
 import { RigRenderer } from './RigRenderer';
 import { SceneObjects } from './SceneObjects';
 import { TrajectoryOverlay } from './TrajectoryOverlay';
 
+const CAMERA_PRESETS: Record<
+  CameraPresetView,
+  { position: [number, number, number]; target: [number, number, number]; label: string }
+> = {
+  front: { position: [0, 1.05, 3.3], target: [0, 0.85, 0], label: 'Front' },
+  side: { position: [3.3, 1.05, 0], target: [0, 0.85, 0], label: 'Side' },
+  top: { position: [0, 4.4, 0.01], target: [0, 0.85, 0], label: 'Top' },
+  iso: { position: [2.1, 1.65, 3.0], target: [0, 0.9, 0], label: 'Iso' },
+};
+
+function CameraController({
+  controlsRef,
+}: {
+  controlsRef: React.RefObject<OrbitControlsImpl | null>;
+}) {
+  const { camera } = useThree();
+  const cameraPreset = useWorkspaceStore((s) => s.cameraPreset);
+
+  useEffect(() => {
+    if (!cameraPreset) return;
+    const cfg = CAMERA_PRESETS[cameraPreset.view];
+    camera.position.set(...cfg.position);
+    if (controlsRef.current) {
+      controlsRef.current.target.set(...cfg.target);
+      controlsRef.current.update();
+    } else {
+      camera.lookAt(...cfg.target);
+    }
+  }, [cameraPreset, camera, controlsRef]);
+
+  return null;
+}
+
 export function SceneCanvas() {
   const [isDragOver, setIsDragOver] = useState(false);
+  const orbitControlsRef = useRef<OrbitControlsImpl | null>(null);
 
   const rigUrl = useWorkspaceStore((s) => s.rigUrl);
   const rigFileName = useWorkspaceStore((s) => s.rigFileName);
   const isDraggingGizmo = useWorkspaceStore((s) => s.isDraggingGizmo);
   const isDrawingTrajectory = useWorkspaceStore((s) => s.isDrawingTrajectory);
-  const selectedBone = useWorkspaceStore((s) => s.selectedBone);
+  const selectedBoneName = useWorkspaceStore((s) => s.selectedBoneName);
   const currentFrame = useWorkspaceStore((s) => s.currentFrame);
   const viewMode = useWorkspaceStore((s) => s.viewMode);
   const auditLatencyMs = useWorkspaceStore((s) => s.auditLatencyMs);
@@ -28,11 +63,15 @@ export function SceneCanvas() {
   const toggleWireframe = useWorkspaceStore((s) => s.toggleWireframe);
   const resetPose = useWorkspaceStore((s) => s.resetPose);
   const finishActiveTrajectory = useWorkspaceStore((s) => s.finishActiveTrajectory);
+  const triggerCameraPreset = useWorkspaceStore((s) => s.triggerCameraPreset);
 
   // Escape / Enter closes Draw Trajectory mode cleanly
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.key === 'Escape' || e.key === 'Enter') && useWorkspaceStore.getState().isDrawingTrajectory) {
+      if (
+        (e.key === 'Escape' || e.key === 'Enter') &&
+        useWorkspaceStore.getState().isDrawingTrajectory
+      ) {
         useWorkspaceStore.getState().finishActiveTrajectory();
       }
     };
@@ -119,8 +158,10 @@ export function SceneCanvas() {
         <RigRenderer />
         <SceneObjects />
         <TrajectoryOverlay />
+        <CameraController controlsRef={orbitControlsRef} />
 
         <OrbitControls
+          ref={orbitControlsRef}
           makeDefault
           enabled={!isDraggingGizmo}
           enableDamping
@@ -145,12 +186,12 @@ export function SceneCanvas() {
             {viewMode === 'audited' ? 'Audited (IK)' : 'Raw Motion'}
           </span>
           {viewMode === 'audited' && auditLatencyMs !== null && (
-            <span className="rounded bg-[#F59E0B]/15 px-1.5 py-0.5 text-[10px] font-mono text-[#F59E0B] border border-[#F59E0B]/30">
+            <span className="rounded border border-[#F59E0B]/30 bg-[#F59E0B]/15 px-1.5 py-0.5 font-mono text-[10px] text-[#F59E0B]">
               {auditLatencyMs}ms
             </span>
           )}
           {rigFileName && (
-            <span className="ml-1 border-l border-[#232936] pl-2 text-[11px] font-mono text-slate-400">
+            <span className="ml-1 border-l border-[#232936] pl-2 font-mono text-[11px] text-slate-400">
               {rigFileName}
             </span>
           )}
@@ -160,60 +201,78 @@ export function SceneCanvas() {
           <div className="pointer-events-auto flex items-center gap-2.5 rounded-lg border border-[#00E5FF]/50 bg-[#0B0D12]/90 px-3 py-1.5 text-xs text-[#00E5FF] shadow-[0_0_16px_rgba(0,229,255,0.2)] backdrop-blur-md">
             <Spline className="h-3.5 w-3.5 shrink-0" />
             <span>
-              Drawing spline for <strong className="font-mono">{selectedBone}</strong> @ Frame{' '}
-              <strong className="font-mono">{currentFrame}</strong> — Click viewport to add points
+              Drawing spline from <strong className="font-mono">{selectedBoneName}</strong> @ Frame{' '}
+              <strong className="font-mono">{currentFrame}</strong> — Click to add waypoints, double-click to finish
             </span>
             <button
               type="button"
               onClick={finishActiveTrajectory}
-              className="ml-1 flex items-center gap-1 rounded bg-[#00E5FF] px-2 py-0.5 text-[11px] font-semibold text-[#0B0D12] hover:bg-[#33ECFF] transition-colors cursor-pointer"
+              className="ml-1 flex items-center gap-1 rounded bg-[#00E5FF] px-2 py-0.5 text-[11px] font-semibold text-[#0B0D12] hover:bg-[#33ECFF] transition-colors cursor-pointer shrink-0"
             >
               <Check className="h-3 w-3" />
-              Done
+              Finish Spline
             </button>
           </div>
         )}
       </div>
 
-      {/* Top-Right Viewport Quick Toggles */}
-      <div className="absolute top-3 right-3 flex items-center gap-1.5 rounded-lg border border-[#232936] bg-[#141821]/85 p-1 backdrop-blur-md">
-        <button
-          type="button"
-          onClick={toggleSkeletonHelper}
-          title="Toggle Skeleton Helper"
-          className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-            showSkeletonHelper
-              ? 'bg-[#00E5FF]/15 text-[#00E5FF] border border-[#00E5FF]/40'
-              : 'text-slate-400 hover:text-slate-200 hover:bg-white/5 border border-transparent'
-          }`}
-        >
-          <Bone className="h-3.5 w-3.5" />
-          Skeleton
-        </button>
+      {/* Top-Right Viewport Quick Toggles & Camera Presets */}
+      <div className="absolute top-3 right-3 flex flex-wrap items-center gap-1.5">
+        {/* Camera Presets */}
+        <div className="flex items-center gap-0.5 rounded-lg border border-[#232936] bg-[#141821]/85 p-1 backdrop-blur-md">
+          <Camera className="mx-1.5 h-3.5 w-3.5 text-slate-500" />
+          {(['front', 'side', 'top', 'iso'] as CameraPresetView[]).map((view) => (
+            <button
+              key={view}
+              type="button"
+              onClick={() => triggerCameraPreset(view)}
+              className="rounded px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-[#00E5FF]/15 hover:text-[#00E5FF] transition-colors cursor-pointer"
+            >
+              {CAMERA_PRESETS[view].label}
+            </button>
+          ))}
+        </div>
 
-        <button
-          type="button"
-          onClick={toggleWireframe}
-          title="Toggle Wireframe"
-          className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-            wireframe
-              ? 'bg-[#00E5FF]/15 text-[#00E5FF] border border-[#00E5FF]/40'
-              : 'text-slate-400 hover:text-slate-200 hover:bg-white/5 border border-transparent'
-          }`}
-        >
-          <BoxIcon className="h-3.5 w-3.5" />
-          Wireframe
-        </button>
+        {/* Display Toggles & Reset Pose */}
+        <div className="flex items-center gap-1 rounded-lg border border-[#232936] bg-[#141821]/85 p-1 backdrop-blur-md">
+          <button
+            type="button"
+            onClick={toggleSkeletonHelper}
+            title="Toggle Skeleton Helper"
+            className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+              showSkeletonHelper
+                ? 'border border-[#00E5FF]/40 bg-[#00E5FF]/15 text-[#00E5FF]'
+                : 'border border-transparent text-slate-400 hover:bg-white/5 hover:text-slate-200'
+            }`}
+          >
+            <Bone className="h-3.5 w-3.5" />
+            Skeleton
+          </button>
 
-        <button
-          type="button"
-          onClick={resetPose}
-          title="Restore Rest T/A-Pose"
-          className="flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-          Reset Pose
-        </button>
+          <button
+            type="button"
+            onClick={toggleWireframe}
+            title="Toggle Wireframe"
+            className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+              wireframe
+                ? 'border border-[#00E5FF]/40 bg-[#00E5FF]/15 text-[#00E5FF]'
+                : 'border border-transparent text-slate-400 hover:bg-white/5 hover:text-slate-200'
+            }`}
+          >
+            <BoxIcon className="h-3.5 w-3.5" />
+            Wireframe
+          </button>
+
+          <button
+            type="button"
+            onClick={resetPose}
+            title="Restore Rest T/A-Pose"
+            className="flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium text-slate-300 hover:bg-white/5 hover:text-white transition-colors cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset Pose
+          </button>
+        </div>
       </div>
 
       {/* Empty State / Drop Overlay */}
@@ -232,10 +291,12 @@ export function SceneCanvas() {
           >
             <Upload className="h-6 w-6 text-[#00E5FF]" />
             <div className="text-sm font-medium">
-              {isDragOver ? 'Drop .glb Rig to Load' : 'Drop any .glb Character Rig Here'}
+              {isDragOver
+                ? 'Drop .glb Rig to Load'
+                : 'Drop a .glb Character Rig or Load a Demo Rig'}
             </div>
             <div className="text-xs text-slate-400">
-              Supports arbitrary Mixamo, Ready Player Me, or custom Y-up glTF skeletons
+              Supports arbitrary Mixamo, Ready Player Me, custom glTF skeletons, or built-in demo rigs
             </div>
           </div>
         </div>
